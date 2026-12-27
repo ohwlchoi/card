@@ -206,18 +206,30 @@ const tag = name => paint(el('span', null, 'tag'), name);
 
 function setBusy(v) { busy = v; ['go', 'del', 'prev', 'planGo', 'limitGo', 'limitOff'].forEach(i => $(i).disabled = v); $('next').disabled = v || offset >= 0; }
 
-async function call(action, data, done) {
+// 연결이 잠깐 끊기면 최대 3번까지 다시 시도
+async function post(body, quiet) {
+  for (let i = 1; ; i++) {
+    try {
+      const r = await fetch('https://script.google.com/macros/s/' + LINK.id + '/exec', { method: 'POST', body, signal: AbortSignal.timeout(20000) });
+      return await r.json();
+    } catch (e) {
+      if (i === 3) return { error: '' };
+      if (!quiet) $('msg').textContent = '다시 연결하는 중입니다';
+      await new Promise(r => setTimeout(r, i * 1000));
+    }
+  }
+}
+
+async function call(action, data, done, quiet) {
   if (busy || !LINK) return;
   setBusy(true); $('msg').textContent = '';
-  let d;
-  try {
-    const r = await fetch('https://script.google.com/macros/s/' + LINK.id + '/exec', {
-      method: 'POST', body: JSON.stringify({ k: LINK.k, action, data: Object.assign({ offset }, data) })
-    });
-    d = await r.json();
-  } catch (e) { d = { error: '연결에 실패했습니다' }; }
+  const d = await post(JSON.stringify({ k: LINK.k, action, data: Object.assign({ offset }, data) }), quiet);
   setBusy(false);
-  if (!d.ok) { $('msg').textContent = d.error; return; }
+  if (!d.ok) {
+    if (!quiet || d.error) $('msg').textContent = d.error || (action === 'save' ? '저장하지 못했습니다. 입력한 내용은 그대로 있으니 다시 눌러 주세요' : '연결하지 못했습니다. 잠시 뒤 다시 시도해 주세요');
+    return;
+  }
+  $('msg').textContent = '';
   offset = d.offset; BOOT.cats = d.cats; drawCats(); render(d); if (done) done(d);
 }
 
@@ -378,11 +390,12 @@ function drawPlan() { // 저장하면 어떻게 바뀌는지 미리 보여주기
 
 function openPlan(v) { $('plan').hidden = !v; $('planOpen').setAttribute('aria-expanded', v); if (plan) { $('day').value = plan.day; drawPlan(); } }
 
+let nid = ''; // 새 내역 번호: 저장이 확인될 때까지 유지해서 중복 저장을 막음
 let armed = false; // 확인창이 막힌 환경이 있어 두 번 눌러 삭제
 function armDelete(v) { armed = v; $('del').textContent = v ? '한 번 더 누르면 삭제' : '삭제'; }
 
 function startEdit(r) {
-  armDelete(false);
+  armDelete(false); nid = '';
   editing = r.id; cat = BOOT.cats.some(c => c.name === r.cat) ? r.cat : ''; drawCats();
   $('amount').value = r.amount.toLocaleString('ko-KR'); $('sub').value = r.sub; $('date').value = r.date;
   $('go').textContent = '수정 저장'; $('edit').hidden = false;
@@ -390,7 +403,7 @@ function startEdit(r) {
 }
 
 function resetForm() {
-  armDelete(false); editing = null; cat = ''; drawCats();
+  armDelete(false); nid = ''; editing = null; cat = ''; drawCats();
   $('amount').value = ''; $('sub').value = ''; $('date').value = today;
   $('go').textContent = '추가'; $('edit').hidden = true;
 }
@@ -403,7 +416,8 @@ $('form').onsubmit = e => {
   if (!amount) { $('msg').textContent = '금액을 입력해 주세요'; $('amount').focus(); return; }
   if (!cat) { $('msg').textContent = '키워드를 골라 주세요'; return; }
   const date = $('date').value;
-  call('save', { id: editing, amount, date, cat, sub: $('sub').value }, d => {
+  if (!editing) nid = nid || 'r' + crypto.randomUUID();
+  call('save', { id: editing, nid, amount, date, cat, sub: $('sub').value }, d => {
     resetForm();
     if (date < d.start || date > d.end) $('msg').textContent = md(date) + ' 내역은 다른 기간에 저장했습니다';
   });
@@ -412,7 +426,7 @@ $('del').onclick = () => { if (armed) call('remove', { id: editing }, resetForm)
 $('cancel').onclick = resetForm;
 $('prev').onclick = () => { resetForm(); call('list', { offset: offset - 1 }); };
 $('next').onclick = () => { resetForm(); call('list', { offset: offset + 1 }); };
-document.addEventListener('visibilitychange', () => { if (!document.hidden && !editing) call('list'); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && !editing) call('list', {}, null, true); });
 for (let n = 1; n <= 28; n++) { const o = el('option', '매달 ' + n + '일'); o.value = n; $('day').append(o); }
 $('day').onchange = drawPlan;
 $('planOpen').onclick = () => openPlan($('plan').hidden);
